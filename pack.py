@@ -1,4 +1,8 @@
-"""Run from the sample directory with uv run --python 3.12 pack.py KIT DEPS CHROME RUNTIME OUT."""
+# /// script
+# requires-python = ">=3.14"
+# dependencies = []
+# ///
+"""Run from the sample directory with uv run pack.py KIT DEPS CHROME RUNTIME OUT."""
 from pathlib import Path
 import sys,subprocess,json,hashlib,zipfile,email,importlib.metadata as md
 kit,deps,chrome,runtime,out=map(Path,sys.argv[1:])
@@ -32,12 +36,12 @@ for d in md.distributions(path=[str(runtime)]):
     license=m.get('License-Expression') or m.get('License') or next((c.split(' :: ')[-1] for c in m.get_all('Classifier',[]) if c.startswith('License ::') and not c.endswith('OSI Approved')),'要確認')
     record('Python',m['Name'],d.version,license)
 with zipfile.ZipFile(out/'runtime-v1.zip','w') as z:
-    for f in ('app.py','fetch.py','results.py','revision.py'):add(z,Path(f),f)
+    for f in ('app.py','fetch.py','results.py'):add(z,Path(f),f)
     for p in sorted(runtime.rglob('*')):
         rel=p.relative_to(runtime)
         if p.is_file() and rel.parts[0]!='bin' and '__pycache__' not in rel.parts and not rel.parts[0].startswith('.'):add(z,p,rel)
 with zipfile.ZipFile(out/'bundle-skill.zip','w') as z:
-    for f in ('runner.py','prompt.txt','brief.txt'):add(z,Path(f),f)
+    for f in ('runner.py','prompt.txt'):add(z,Path(f),f)
     for f in files:
         if Path(f).is_relative_to(skill):add(z,kit/f,f)
 with zipfile.ZipFile(out/'bundle-kit.zip','w') as z:

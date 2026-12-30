@@ -1,73 +1,72 @@
-"""Invoke exactly one authorized trial. Runtime identifier is read from the stack."""
-import base64,datetime,io,json,sys,time,uuid,zipfile,re
+# /// script
+# requires-python = ">=3.14"
+# dependencies = ["boto3==1.45.7"]
+# ///
+"""Ask the deployed agent for slides, or continue an earlier session."""
+import argparse, json, sys, uuid
 from pathlib import Path
+
 import boto3
 from botocore.config import Config
 
-from results import key,load_result,files
-import tempfile
+from results import files, load, session, turns
 
-def recover(session,bucket,dest,request):
-    data,raw=load_result(session.client('s3'),bucket,request['run'])
-    record={**request,**data}
-    record['recovered']=datetime.datetime.now().astimezone().isoformat()
-    if raw:
-        # Check all entries before writing. An interrupted recovery can safely be repeated.
-        contents=list(files(raw))
-        for name,body in contents:
-            p=dest/name
-            if p.resolve().is_relative_to(dest.resolve()) is False:raise ValueError('unsafe destination')
-            p.parent.mkdir(parents=True,exist_ok=True)
-            if p.exists():
-                if p.read_bytes()!=body:raise ValueError('local file differs')
-            else:
-                with tempfile.NamedTemporaryFile(dir=p.parent,delete=False) as f:f.write(body)
-                Path(f.name).replace(p)
-    record['complete']=all((dest/f'slides.{s}').is_file() for s in ['pptx','pdf','md']) and any(
-        r.get('result')=='PPTX・PDF完成' for r in record.get('trace',[]))
-    report=dest/('probe.json' if data.get('probe') else 'trial.json')
-    report.write_text(json.dumps(record,ensure_ascii=False,indent=2))
-    print(dest.name,record['complete'],record.get('wall'),data.get('sha256','')[:10])
+REGION='us-east-1'
 
-def main(label,mode,*args):
-    if not re.fullmatch(r'(?:tuning|H|S|noView|probe)\d+',label):raise ValueError('trial name')
-    if mode not in ('run','recover','submit','revise'):raise ValueError('mode')
-    dest=Path(label)
-    session=boto3.Session(region_name='us-east-1')
-    stack=session.client('cloudformation').describe_stacks(StackName='StrandsSlideAgent')['Stacks'][0]
-    outputs={v['OutputKey']:v['OutputValue'] for v in stack['Outputs']}
-    bucket=outputs['BundleBucket']
-    marker=dest/'request.json'
-    if mode=='recover':
-        return recover(session,bucket,dest,json.loads(marker.read_text()))
-    group='S' if label.startswith('S') else 'H'
-    account=session.client('sts').get_caller_identity()['Account']
-    client=session.client('bedrock-agentcore',config=Config(read_timeout=920,retries={'total_max_attempts':1}))
-    extra={}
-    if mode=='revise':
-        from revision import snapshot
-        source,page,instruction=args
-        if not re.fullmatch('[HS][0-9]+',source):raise ValueError('source')
-        parent=json.loads((Path(source)/'request.json').read_text())['run']
-        meta,raw=load_result(session.client('s3'),bucket,parent)
-        if not any(t.get('result')=='PPTX・PDF完成' for t in meta['trace']):raise ValueError('incomplete source')
-        extra=dict(snapshot=snapshot(raw),parent=parent,page=int(page),instruction=instruction)
-    dest.mkdir()
-    run_id=label+'-'+uuid.uuid4().hex
-    request=dict(label=label,run=run_id,started=datetime.datetime.now().astimezone().isoformat())
-    marker.write_text(json.dumps(request,indent=2))
-    t=time.monotonic()
-    response=client.invoke_agent_runtime(agentRuntimeArn=f"arn:aws:bedrock-agentcore:us-east-1:{account}:runtime/{outputs['RuntimeId']}",
-        runtimeSessionId=str(uuid.uuid4()),contentType='application/json',accept='application/json',
-        payload=json.dumps(dict(condition=group,view=not label.startswith('noView'),run=run_id,**extra)).encode())
-    receipt=json.loads(response['response'].read())
-    if receipt.get('run')!=run_id or not receipt.get('stored'):raise ValueError(receipt.get('error','missing receipt'))
-    request.update(wall=round(time.monotonic()-t,3),finished=datetime.datetime.now().astimezone().isoformat())
-    (dest/'received.tmp').write_text(json.dumps(request,indent=2))
-    (dest/'received.tmp').replace(marker)
-    if mode in ('run','revise'):recover(session,bucket,dest,request)
-    else:print('S3 upload OK',receipt['bytes'])
+def fetch(s3,bucket,sid,turn):
+    """Save one turn under output/<session>/<turn>/ and describe it."""
+    data,raw=load(s3,bucket,sid,turn)
+    dest=Path('output')/sid/str(turn)
+    dest.mkdir(parents=True,exist_ok=True)
+    for name,body in files(raw) if raw else ():
+        # Without a new build, the PDF and PPTX in the workspace are from an earlier turn.
+        if name in ('slides.pdf','slides.pptx') and not data.get('built'):continue
+        path=dest/name
+        path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_bytes(body)
+    (dest/'trial.json').write_text(json.dumps(data,ensure_ascii=False,indent=2))
+    if data.get('answer'):print('\n'+data['answer'].strip())
+    if data.get('error') or data.get('limit'):print('\n途中で止まりました:',data.get('error') or data['limit'])
+    print('\n完成:' if data.get('built') else '\nPDFは書き出していません。記録:',dest/('slides.pdf' if data.get('built') else 'trial.json'))
+    print(f"続きを頼む: uv run invoke.py --session {sid} '直したいこと'")
 
-if __name__=='__main__':
-    try:main(sys.argv[1],sys.argv[2] if len(sys.argv)>2 else 'run',*sys.argv[3:])
-    except Exception as e:raise SystemExit(type(e).__name__+' (use recover after a lost connection)') from None
+def main(argv=None):
+    p=argparse.ArgumentParser(description='スライドを作る。--session を付けると続きから直す。')
+    p.add_argument('prompt',nargs='?',help='作りたいスライド、または直したいこと')
+    p.add_argument('--session',metavar='ID',help='続きを頼むセッションID')
+    p.add_argument('--model',choices=['haiku','sonnet'],help='省略時は haiku。続きでは前回と同じモデル')
+    p.add_argument('--fetch',action='store_true',help='依頼せずに、保存済みの最新の結果を取得する')
+    a=p.parse_args(argv)
+    if a.fetch and (not a.session or a.prompt):p.error('--fetch は --session と一緒に、依頼文なしで使います')
+    if not a.fetch and not (a.prompt or '').strip():p.error('依頼文を指定してください')
+    if len(a.prompt or '')>2000:p.error('依頼文は2000文字までです')
+    try:sid=session(a.session or str(uuid.uuid4()))
+    except ValueError:p.error('セッションIDの形式が違います')
+
+    aws=boto3.Session(region_name=REGION)
+    stack=aws.client('cloudformation').describe_stacks(StackName='StrandsSlideAgent')['Stacks'][0]
+    out={v['OutputKey']:v['OutputValue'] for v in stack['Outputs']}
+    s3,bucket=aws.client('s3'),out['BundleBucket']
+    if a.session:
+        saved=turns(s3,bucket,sid)
+        if not saved:p.error('このセッションの結果は保存されていません')
+        if a.fetch:return fetch(s3,bucket,sid,saved[-1])
+
+    print('セッションID:',sid,flush=True)
+    print('作業中です。数分かかることがあります。',flush=True)
+    client=aws.client('bedrock-agentcore',config=Config(read_timeout=920,retries={'total_max_attempts':1}))
+    request={'prompt':a.prompt.strip()}
+    if a.model:request['model']=a.model
+    try:
+        response=client.invoke_agent_runtime(agentRuntimeArn=out['RuntimeArn'],runtimeSessionId=sid,
+            contentType='application/json',accept='application/json',payload=json.dumps(request).encode())
+        receipt=json.loads(response['response'].read())
+    except Exception as e:
+        print(f'応答を受け取れませんでした（{type(e).__name__}）。数分待ってから取得できます:\nuv run invoke.py --session {sid} --fetch')
+        return 1
+    if 'turn' not in receipt:
+        print('エラー:',receipt.get('error'))
+        return 1
+    fetch(s3,bucket,sid,receipt['turn'])
+
+if __name__=='__main__':sys.exit(main())

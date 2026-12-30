@@ -1,11 +1,13 @@
-"""Cloud hand-off shared by the Runtime and the recovery CLI."""
-import base64, hashlib, io, json, os, re, zipfile
-from pathlib import Path
+"""Results of each turn in S3. Shared by the Runtime and the CLI."""
+import base64, hashlib, io, json, re, zipfile
 
-def key(run):
-    if not re.fullmatch(r'(?:H|noView|tuning|probe|S)\d+-[a-f0-9]{32}',run):
-        raise ValueError('invalid run identifier')
-    return f'results/{run}.json'
+def session(value):
+    if not isinstance(value,str) or not re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}',value):
+        raise ValueError('invalid session ID')
+    return value
+
+def key(sid,turn):
+    return f'results/{session(sid)}/{turn:03}.json'
 
 def files(raw):
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
@@ -15,36 +17,24 @@ def files(raw):
             if f in seen or not re.fullmatch(r'slides\.(md|pdf|pptx)|history/[dfr]\d+/(?:[\w-]+/)*[\w.-]+\.(?:txt|py|md|svg|json|png)',f):
                 raise ValueError('unexpected file')
             seen.add(f)
-            body=z.read(f)
-            if f.endswith(('.txt','.py','.md','.svg','.json')) and re.search(rb'arn:aws:|/(?:opt|Users|private|home|tmp|var)/|\b\d{12}\b',body):
-                raise ValueError('sensitive content')
-            yield f,body
+            yield f,z.read(f)
 
-def persist(s3,bucket,run,data):
-    meta={k:v for k,v in data.items() if k!='archive'}
-    def sanitize(v):
-        if isinstance(v,str):
-            return re.sub(r'arn:aws:[^" ]+|/(?:opt|Users|private|home|tmp|var)/[^\s"]+|\b\d{12}\b','[removed]',v.replace(bucket,'[removed]'))
-        if isinstance(v,list):return [sanitize(x) for x in v]
-        if isinstance(v,dict):return {k:sanitize(x) for k,x in v.items()}
-        return v
-    meta=sanitize(meta)
+def turns(s3,bucket,sid):
+    pages=s3.get_paginator('list_objects_v2').paginate(Bucket=bucket,Prefix=f'results/{session(sid)}/')
+    return sorted(int(m[1]) for page in pages for o in page.get('Contents',[])
+                  if (m:=re.search(r'/(\d{3,})\.json$',o['Key'])))
+
+def save(s3,bucket,sid,turn,data):
+    """Write once, so that an earlier version is never replaced."""
     if data.get('archive'):
-        raw=base64.b64decode(data['archive'],validate=True)
-        try:
-            for f,body in files(raw):
-                if bucket.encode() in body:raise ValueError('sensitive content')
-            meta.update(archive=data['archive'],sha256=hashlib.sha256(raw).hexdigest())
-        except (zipfile.BadZipFile,ValueError) as exc:
-            meta['collectionError']=type(exc).__name__
-    payload=json.dumps(meta,ensure_ascii=False).encode()
-    s3.put_object(Bucket=bucket,Key=key(run),Body=payload,IfNoneMatch='*',
+        data={**data,'sha256':hashlib.sha256(base64.b64decode(data['archive'],validate=True)).hexdigest()}
+    payload=json.dumps(data,ensure_ascii=False).encode()
+    s3.put_object(Bucket=bucket,Key=key(sid,turn),Body=payload,IfNoneMatch='*',
         ContentType='application/json',ServerSideEncryption='AES256',
         ChecksumSHA256=base64.b64encode(hashlib.sha256(payload).digest()).decode())
-    return {'run':run,'stored':True,'bytes':len(payload)}
 
-def load_result(s3,bucket,run):
-    data=json.loads(s3.get_object(Bucket=bucket,Key=key(run),ChecksumMode='ENABLED')['Body'].read())
+def load(s3,bucket,sid,turn):
+    data=json.loads(s3.get_object(Bucket=bucket,Key=key(sid,turn),ChecksumMode='ENABLED')['Body'].read())
     raw=base64.b64decode(data.pop('archive',''),validate=True)
     if raw and hashlib.sha256(raw).hexdigest()!=data.get('sha256'):raise ValueError('archive digest')
     return data,raw

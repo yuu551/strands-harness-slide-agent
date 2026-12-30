@@ -6,30 +6,32 @@ Claude Codeで使うJinno Slide KitのSkillを[Strands harness](https://strandsa
 |---|---|
 |AgentCore Runtime|app.py が create_harness() でエージェントを作り、Skillを読み込み、Bedrockを呼び出します。read は取得済みのZIPから参照資料と作例を読み、fetch.py は Strands の公式サイトから資料を取得します。|
 |AgentCore Code Interpreter|runner.py がモデルの書いたPythonで図を作り（figures）、原稿を描画・検査します（check）。view のPNGをRuntimeがモデルに返します。build でキットと pdf.mjs がPPTXとPDFを出力します。|
-|手元の端末|pack.sh と pack.py が依存ファイルをまとめ、cdk/ が環境を作ります。invoke.py で実行・回収します。results.py はRuntimeと手元の両方でS3への保存と取り出しに使います。|
+|ローカルのPC|pack.sh と pack.py が依存ファイルをまとめ、cdk/ が環境を作ります。invoke.py で依頼を送り、結果を受け取ります。results.py はRuntimeとCLIの両方でS3への保存と取り出しに使います。|
 
-作図コードにはRuntimeのAWS認証情報を渡しません。図や原稿は同じCode Interpreterセッションに置き、再検査のたびに使います。
+作図コードにはRuntimeのAWS認証情報を渡しません。会話と、依頼ごとの原稿・図・検査結果はS3に保存します。同じセッションIDで続きを頼むと会話を引き継ぎます。Code Interpreterのセッションが終了していれば、保存した原稿と図を新しいセッションに戻してから直します。
 
 ## 準備と料金
 
-- macOSで確認。Git、curl、tar、shasum、uv（Python 3.12）、Node.js 24、pnpm、Google Chrome、AWS CLI v2を用意します。Chromeが標準の場所にない場合は環境変数 CHROME_PATH に実行ファイルを指定します。
+- macOSで確認。Git、curl、tar、shasum、uv、Node.js 24、pnpm、Google Chrome、AWS CLI v2を用意します。Chromeが標準の場所にない場合は環境変数 CHROME_PATH に実行ファイルを指定します。
 - AWSの検証用アカウントで us-east-1 のCDK bootstrapを済ませ、スタックの作成・削除、S3の読み書き、AgentCore Runtimeの呼び出しができる認証情報を用意します。Bedrockの米国内推論プロファイル us.anthropic.claude-haiku-5-5 が使えることも確認してください。
-- 2026年12月にWeb検索を有効にして各1回試したところ、Haiku 5.5は約278秒で推論料は約0.061米ドル、Sonnet 5.5は約549秒で約1.58米ドルでした。どちらも12枚で、最終検査はエラー・警告ともに0件でした。Runtime、Code Interpreter、S3、ログなどは別料金です。モデルや入力で変動します。
-- 題材と発表者はZIP作成前に brief.txt で変更します。prompt.txt は作り方の指示です。fetch の取得先は strandsagents.com に限定しています。別の題材を調べる場合は下記のWeb検索を有効にします。依頼文、生成物、操作記録がS3に保存されるため、秘密情報は含めないでください。
+- 2026年12月にWeb検索を有効にし、Haiku 5.5でAmazon S3の紹介資料を12枚作りました。新規生成は約276秒（推論料約0.054米ドル）、同じセッションでの見出し変更は約27秒（約0.017米ドル）、Runtime停止後にS3から復元して再度変更したときは約38秒（約0.017米ドル）でした。時間はCLIの起動から成果物の取得までです。各1回の実測で、モデルや入力によって変動します。Web検索、Runtime、Code Interpreter、S3、ログなどは別料金です。
+- ローカルとRuntimeではPython 3.14を使います。ローカルのPythonと依存パッケージは uv が用意します。Code InterpreterのPythonはAWS側で決まっていて、2026年12月の実行時は3.12.16でした。
+- 作りたいスライドは実行時に文章で渡します。prompt.txt は作り方の指示で、テーマや枚数の条件もここに書いてあります。fetch の取得先は strandsagents.com に限定しています。別の題材を調べる場合は下記のWeb検索を有効にします。依頼文、会話、生成物、操作記録がS3に保存されるため、秘密情報は含めないでください。
 
 ## Harnessの設定とWeb検索
 
-strands-harness 0.8.0 の create_harness を使います。スライド作成の指示は instructions、Skillの場所は skills で渡します。Runtime上のシェル、ファイル操作、サブエージェント、長期記憶とセッション永続化は使いません。
+strands-harness 0.8.0 の create_harness を使います。スライド作成の指示は instructions、Skillの場所は skills で渡します。会話は SnapshotSessionManager でS3に保存します。Runtime上のシェル、ファイル操作、サブエージェント、長期記憶は使いません。
 
-検索はこのサンプルでは既定で無効です。2回目のデプロイに `-c webSearch=true` を加えると、[組み込みの web_search](https://strandsagents.com/docs/user-guide/harness/tools/web-access/) と、[AgentCore Web Search](https://docs.aws.amazon.com/bedrock-agentcore/latest/APIReference/API_InvokeWebSearch.html) の呼び出し権限が有効になります。検索は1実行4回までです。[検索料金](https://aws.amazon.com/bedrock/agentcore/pricing/)と検索結果を読むための推論料が別途かかる場合があります。
+検索はデフォルトでは無効です。2回目のデプロイに `-c webSearch=true` を加えると、[組み込みの web_search](https://strandsagents.com/docs/user-guide/harness/tools/web-access/) と、[AgentCore Web Search](https://docs.aws.amazon.com/bedrock-agentcore/latest/APIReference/API_InvokeWebSearch.html) の呼び出し権限が有効になります。検索は1回の依頼につき4回までです。[検索料金](https://aws.amazon.com/bedrock/agentcore/pricing/)と検索結果を読むための推論料が別途かかる場合があります。
 
-例えば brief.txt の題材を「Amazon S3のストレージクラスの選び方」に変更し、「AWS公式資料を検索し、裏付けられない数値は使わないでください」と書けます。検索語は外部に送られ、検索結果の抜粋とURLは trial.json の sources に残ります。検索結果はページ全文ではありません。発表前に出典と内容を確認してください。
+例えば「Amazon S3のストレージクラスの選び方を紹介するスライドを作ってください。AWS公式資料を検索し、裏付けられない数値は使わないでください」と依頼できます。検索語は外部に送られ、検索結果の抜粋とURLは trial.json の sources に残ります。検索結果はページ全文ではありません。発表前に出典と内容を確認してください。
 
 ## 1. ZIPを作る
 
 このREADMEのあるディレクトリから実行します。公開キットのコミット 72b3b8c を取得し、Chromeで作例59枚を描画します。最終行に表示される一時ディレクトリを次の手順で使います。
 
 ```sh
+export UV_PYTHON=3.14
 sh pack.sh
 ```
 
@@ -82,50 +84,64 @@ cd ..
 
 Sonnet 5.5も使う場合はモデルの利用権を確認し、2回目のdeployに -c sonnet=true を加えます。再デプロイ時もruntimeKeyを指定してください。省略するとRuntimeが削除されます。
 
-両方のモデルとWeb検索を有効にする場合は、上の2回目のdeployを次に置き換えてください。既存のSDK版から移る場合は先に旧版の結果を回収し、旧スタックの片付け後に新しいZIPで始めてください。
+両方のモデルとWeb検索を有効にする場合は、上の2回目のdeployを次に置き換えてください。既存のSDK版から移る場合は先に旧版の結果を取得し、旧スタックの片付け後に新しいZIPで始めてください。
 
 ```sh
 pnpm exec cdk deploy StrandsSlideAgent -c runtimeKey=runtime-v1.zip -c sonnet=true -c webSearch=true
 cd ..
 ```
 
-## 3. 実行して結果を確認する
+## 3. スライドを作る
 
-以下はHaikuを1回呼び出します。端末をスリープさせずに数分待ちます。H1は実行名で、同名のフォルダは再利用できません。別の実行にはH2など、SonnetにはS1などを使います。
-
-```sh
-uv run --no-project --python 3.12 --with boto3==1.45.7 python invoke.py H1 run
-```
-
-Runtimeは応答を返す前にS3へ結果を保存します。run はそのまま結果を取得します。H1/trial.json の complete と操作履歴、H1/history/d*/report.json の検査結果を確認してください。完成時は H1/slides.pdf、H1/slides.pptx、H1/slides.md がそろいます。生成されたPythonを手元で実行しないでください。
-
-応答を失ったときや再取得の確認には、H1/request.json を残して次を実行します。recover は再推論せず、保存済みの結果を照合します。処理中は保存が終わるまで待ってください。S3への保存前に実行が失敗した場合は回収できません。
+作りたいスライドを文章で渡します。
 
 ```sh
-uv run --no-project --python 3.12 --with boto3==1.45.7 python invoke.py H1 recover
+uv run invoke.py 'Strands Agentsの紹介スライドを作ってください。発表者は山田 花子です。'
 ```
 
-Sonnetを有効にした環境で追加の推論を1回行う場合は、次を実行します。再取得する場合は末尾の run を recover に変えます。
+最初にセッションIDが表示されます。端末をスリープさせずに待つと、結果が output/セッションID/1/ に保存されます。長い依頼文はファイルに書いて `"$(cat brief.txt)"` のように渡せます。依頼文は2000文字までです。Strands Agents以外の題材ではWeb検索を有効にしてください。
+
+### 続きを頼む
+
+表示されたセッションIDを付けて、直したいことを書きます。
 
 ```sh
-uv run --no-project --python 3.12 --with boto3==1.45.7 python invoke.py S1 run
+uv run invoke.py --session セッションID '3枚目の見出しをもっと短くしてください'
 ```
 
-### 1ページの見出しだけを直す
-
-H1を生成したスタックを残したまま、同じディレクトリで実行します。H1/request.json とS3の元の結果が必要です。次の例ではHaikuを1回呼び、変更後の資料を新しい実行名 H2 で保存します。
+続けて同じIDで、前の依頼を指す言い方もできます。
 
 ```sh
-uv run --no-project --python 3.12 --with boto3==1.45.7 python invoke.py H2 revise H1 3 '明日の天気を例に、学習だけでは答えられないことが伝わる短い見出しにしてください'
+uv run invoke.py --session セッションID 'さっき直した見出しを、質問の形にしてください'
 ```
 
-手元のCLIがS3から元の結果を取得し、最終稿の原稿と対応するSVG、作図コードを取り出してRuntimeに渡します。Runtimeには過去の結果を読む権限を追加しません。新しいCode Interpreterセッションでキットを展開し、作図コードは実行せずに図を再利用します。
+前回までの会話と原稿を引き継いで直します。結果は output/セッションID/2/ のように依頼ごとに分かれ、前の版は残ります。何日か空けても、スタックを残していれば同じセッションIDで続けられます。別のスライドを作るときは --session を付けずに実行します。
 
-修正時はBedrockのConverseで対象ページの原稿と指示だけをモデルに渡します。SkillやWeb検索は使いません。プログラムが指定ページの見出し1行だけを差し替え、全ページを再検査します。エラー・警告が残ると書き出しません。見出しは1ページに1つの `# ` 行、修正後は60文字以内のプレーンテキストを想定しています。本文や図の変更、会話の再開には対応していません。H2/trial.json の complete、original、replacement と、H2/history/d01/pages/ の画像を確認してください。
+Sonnetを有効にした環境では `--model sonnet` を付けられます。続きの依頼では前回と同じモデルを使います。
+
+### 結果を確認する
+
+完成すると slides.pdf、slides.pptx、slides.md がそろいます。trial.json の `workspace` は新規作成なら `new`、作業環境の再利用なら `reused`、S3から復元した場合は `restored` です。書き出しの成否は `built` で確認できます。trial.json に回答と操作履歴、history/d*/report.json に検査結果が入ります。質問だけの依頼や途中で止まった依頼では、PDFとPPTXは保存しません。生成されたPythonをローカルで実行しないでください。
+
+通信が切れたときは、数分待ってから最新の結果を取得できます。推論はやり直しません。
+
+```sh
+uv run invoke.py --session セッションID --fetch
+```
+
+1つのセッションで同時に受け付ける依頼は1件です。会話と原稿は同じバケットに保存されます。検証用の単一ユーザーを想定しています。セッションIDによる利用者ごとのアクセス制御は実装していません。
+
+### ローカルのテスト
+
+AWSには接続しません。
+
+```sh
+uv run test_session.py
+```
 
 ## 4. 片付ける
 
-結果を手元に保存できたことを確認してから実行します。専用バケットの中身もすべて削除されます。削除確認に応答し、最後にスタックが一覧に残っていないことと、バケットの検索結果が0件になったことを確認します。バケット一覧の確認には一覧取得権限が必要です。CDK bootstrapとサービスが作ったログは削除対象外です。
+結果をローカルに保存できたことを確認してから実行します。専用バケットの中身もすべて削除され、過去のセッションは続けられなくなります。削除確認に応答し、最後にスタックが一覧に残っていないことと、バケットの検索結果が0件になったことを確認します。バケット一覧の確認には一覧取得権限が必要です。CDK bootstrapとサービスが作ったログは削除対象外です。
 
 ```sh
 cd cdk

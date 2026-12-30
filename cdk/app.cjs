@@ -36,6 +36,19 @@ function slideAgent(app) {
       conditions: { StringEquals: { 's3:x-amz-server-side-encryption': 'AES256', 's3:if-none-match': '*' } },
     }),
     new iam.PolicyStatement({
+      actions: ['s3:GetObject'],
+      resources: [bucket.arnForObjects('results/*')],
+    }),
+    // Conversations are overwritten as they grow.
+    new iam.PolicyStatement({
+      actions: ['s3:GetObject', 's3:PutObject'],
+      resources: [bucket.arnForObjects('conversations/*')],
+    }),
+    new iam.PolicyStatement({
+      actions: ['s3:ListBucket'],
+      resources: [bucket.bucketArn],
+    }),
+    new iam.PolicyStatement({
       actions: ['StartCodeInterpreterSession','InvokeCodeInterpreter','StopCodeInterpreterSession'].map(a => 'bedrock-agentcore:' + a),
       resources: [stack.formatArn({ service: 'bedrock-agentcore', account: 'aws', resource: 'code-interpreter', resourceName: 'aws.codeinterpreter.v1' })],
     }),
@@ -61,11 +74,11 @@ function slideAgent(app) {
     environmentVariables: { BUCKET: bucket.bucketName, WEB_SEARCH: String(search) },
     agentRuntimeArtifact: { codeConfiguration: {
       code: { s3: { bucket: bucket.bucketName, prefix: key } },
-      runtime: 'PYTHON_3_12', entryPoint: ['app.py'],
+      runtime: 'PYTHON_3_14', entryPoint: ['app.py'],
     }},
   });
   runtime.node.addDependency(policy);
-  new cdk.CfnOutput(stack, 'RuntimeId', { value: runtime.attrAgentRuntimeId });
+  new cdk.CfnOutput(stack, 'RuntimeArn', { value: runtime.attrAgentRuntimeArn });
   return stack;
 }
 

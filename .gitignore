@@ -14,3 +14,4 @@ __pycache__/
 /tuning[0-9]*/
 /sample-H[0-9]*/
 /out/
+/output/

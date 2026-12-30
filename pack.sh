@@ -16,6 +16,6 @@ cp "$work/kit/package.json" "$work/kit/pnpm-lock.yaml" "$work/kit/pnpm-workspace
 curl -fsSL https://github.com/Sparticuz/chromium/releases/download/v158.0.1/chromium-v158.0.1-pack.arm64.tar -o "$work/chrome/arm.tar"
 echo "30000a9cf258b2d933cb2a319325d8625281be2bbf97b239445e5119310a5956  $work/chrome/arm.tar" | shasum -a 256 -c -
 tar -xf "$work/chrome/arm.tar" -C "$work/chrome"
-uv pip install --target "$work/runtime" --python-version 3.12 --python-platform aarch64-manylinux_2_34 --only-binary :all: -r requirements.txt
-uv run --no-project --python 3.12 pack.py "$work/kit" "$work/deps" "$work/chrome" "$work/runtime" "$work/out"
+uv pip install --target "$work/runtime" --python-version 3.14 --python-platform aarch64-manylinux_2_34 --only-binary :all: -r requirements.txt
+uv run pack.py "$work/kit" "$work/deps" "$work/chrome" "$work/runtime" "$work/out"
 echo "$work/out"

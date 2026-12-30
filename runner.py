@@ -27,6 +27,7 @@ gallery=Path('examples/gallery/strands-ecosystem')
 for filename in ('slides.md','figs/src/make_figs.py'):
     allowed[str(gallery/filename)]=gallery/filename
 draft=views=fig=rejected=last_fig=0
+draft_start=rejected_start=0
 ok=False
 current=None
 sample=False
@@ -85,6 +86,11 @@ def validate_svg(p,root=Path('figs')):
 def process(op,arg='',start=1,end=200):
     global draft,views,fig,ok,current,rejected,last_fig
     if op=='read':
+        own={n:Path(n) for n in ('slides.md','figs/src/make_figs.py') if Path(n).is_file()}
+        if arg in own:
+            if not 1<=start<=end<=start+399:return '拒否: 行範囲'
+            lines=own[arg].read_text().splitlines()
+            return f'{len(lines)} lines\n'+'\n'.join(lines[start-1:end])
         if arg not in allowed:return '拒否: 許可された資料のみ'
         if not 1<=start<=end<=start+399:return '拒否: 行範囲'
         lines=allowed[arg].read_text().splitlines()
@@ -136,8 +142,8 @@ def process(op,arg='',start=1,end=200):
             current=None
             return '生成: '+', '.join(str(live/p) for p in files)
     if op=='check':
-        if draft>=8:return '検査上限'
-        if rejected>=10:return '拒否上限'
+        if draft-draft_start>=8:return '検査上限'
+        if rejected-rejected_start>=10:return '拒否上限'
         def reject(reason):
             global rejected
             rejected+=1
@@ -145,7 +151,7 @@ def process(op,arg='',start=1,end=200):
             dest.mkdir(parents=True)
             (dest/'request.txt').write_text(arg)
             (dest/'reason.txt').write_text(reason)
-            return f'拒否 {rejected}/10: '+reason
+            return f'拒否 {rejected-rejected_start}/10: '+reason
         md=arg
         if arg.startswith('PATCH\n'):
             if not Path('slides.md').exists():return reject('1行目 PATCH: 原稿なし')
@@ -213,6 +219,33 @@ def process(op,arg='',start=1,end=200):
     shutil.copy('dist/slides.pptx','slides.pptx')
     if not Path('slides.pdf').read_bytes().startswith(b'%PDF'):return 'PDF失敗'
     return 'PPTX・PDF完成'
+
+def number(p):
+    return int(p.name[1:])
+
+def restore():
+    """Bring back the workspace of an earlier turn. Archived code is not executed."""
+    global draft,fig,rejected,last_fig,current
+    with zipfile.ZipFile('previous.zip') as z:z.extractall()
+    history={k:sorted(Path('history').glob(k+'[0-9]*'),key=number) for k in 'dfr'}
+    draft,fig,rejected=(number(history[k][-1]) if history[k] else 0 for k in 'dfr')
+    drawn=[p for p in history['f'] if (p/'figs').is_dir()]
+    if drawn:
+        last_fig=number(drawn[-1])
+        shutil.copytree(drawn[-1]/'figs','figs',dirs_exist_ok=True)
+        Path('figs/src').mkdir(exist_ok=True)
+        shutil.copy(drawn[-1]/'make_figs.py','figs/src')
+    if history['d'] and (history['d'][-1]/'report.json').is_file():current=history['d'][-1]
+    return 'restored'
+
+def turn():
+    """Start a request: give it fresh limits and keep only the latest draft and figures."""
+    global draft_start,rejected_start,views
+    draft_start,rejected_start,views=draft,rejected,0
+    Path('pending.py').unlink(missing_ok=True)
+    for p in Path('history').glob('[dfr][0-9]*'):
+        if p.name not in (f'd{draft:02}',f'f{last_fig:02}'):shutil.rmtree(p)
+    return 'ready'
 
 def archive():
     with zipfile.ZipFile('result.zip','w',zipfile.ZIP_DEFLATED) as z:
