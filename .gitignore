@@ -1,0 +1,16 @@
+node_modules/
+cdk.out/
+outputs.json
+*.zip
+*.log
+__pycache__/
+.venv/
+.DS_Store
+.env
+/H[0-9]*/
+/S[0-9]*/
+/probe[0-9]*/
+/noView[0-9]*/
+/tuning[0-9]*/
+/sample-H[0-9]*/
+/out/

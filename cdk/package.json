@@ -1,0 +1,13 @@
+{
+  "name": "strands-slide-agent",
+  "private": true,
+  "scripts": {
+    "synth": "cdk synth --no-lookups --quiet",
+    "test": "node --test test.cjs"
+  },
+  "dependencies": {
+    "aws-cdk-lib": "2.277.0",
+    "constructs": "10.8.1",
+    "aws-cdk": "2.1149.0"
+  }
+}

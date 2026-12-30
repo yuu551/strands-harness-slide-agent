@@ -1,0 +1,11 @@
+import {renderDeck,CHROME} from './marp/scripts/render-lib.mjs';
+import {chromium} from 'playwright-core';
+import {pathToFileURL} from 'node:url';
+const {htmlPath}=await renderDeck('slides.md');
+const b=await chromium.launch({executablePath:CHROME});
+const p=await b.newPage({viewport:{width:1280,height:720}});
+await p.goto(pathToFileURL(htmlPath).href);
+await p.addStyleTag({content:'@page { size: 1280px 720px; margin:0 } html,body {margin:0!important;padding:0!important} svg[data-marpit-svg]{break-after:page; margin:0!important;display:block!important}'});
+await p.evaluate(()=>document.fonts.ready);
+await p.pdf({path:'slides.pdf',preferCSSPageSize:true,printBackground:true});
+await b.close();
