@@ -215,18 +215,22 @@ def run(data):
         materials=load_materials(kit)
         out['init']=ci.prepare(z,kit)
         del kit
-        with tempfile.TemporaryDirectory() as tmp:
-            for name in z.namelist():
-                if name.startswith('skills/marp-jinno/'):z.extract(name,tmp)
-            prompt=z.read('prompt.txt').decode()
-            if not view:prompt+='\n今回は画像確認を省略し、viewを呼び出さないでください。'
-            bedrock=BedrockModel(model_id=model,region_name=REGION,streaming=False,
-                        max_tokens=32000,cache_config=CacheConfig(strategy="auto"),boto_client_config=CONFIG.merge(Config(read_timeout=MODEL_TIMEOUT)))
-            agent=make_agent(bedrock,tmp,prompt,ci,out,elapsed,view,materials)
-            out['ready']=elapsed()
-            answer=agent(z.read('brief.txt').decode())
-            out['answer']=redact(str(answer))
-            out['usage']=answer.metrics.accumulated_usage
+        if 'snapshot' in data:
+            from revision import edit
+            edit(ci,data,out,elapsed,boto3.client('bedrock-runtime',region_name=REGION,config=CONFIG))
+        else:
+            with tempfile.TemporaryDirectory() as tmp:
+                for name in z.namelist():
+                    if name.startswith('skills/marp-jinno/'):z.extract(name,tmp)
+                prompt=z.read('prompt.txt').decode()
+                if not view:prompt+='\n今回は画像確認を省略し、viewを呼び出さないでください。'
+                bedrock=BedrockModel(model_id=model,region_name=REGION,streaming=False,
+                            max_tokens=32000,cache_config=CacheConfig(strategy="auto"),boto_client_config=CONFIG.merge(Config(read_timeout=MODEL_TIMEOUT)))
+                agent=make_agent(bedrock,tmp,prompt,ci,out,elapsed,view,materials)
+                out['ready']=elapsed()
+                answer=agent(z.read('brief.txt').decode())
+                out['answer']=redact(str(answer))
+                out['usage']=answer.metrics.accumulated_usage
     except Exception as e:out['error']=redact(str(e))[:900]
     finally:
         out['generated']=elapsed()

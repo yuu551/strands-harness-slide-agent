@@ -32,7 +32,7 @@ for d in md.distributions(path=[str(runtime)]):
     license=m.get('License-Expression') or m.get('License') or next((c.split(' :: ')[-1] for c in m.get_all('Classifier',[]) if c.startswith('License ::') and not c.endswith('OSI Approved')),'要確認')
     record('Python',m['Name'],d.version,license)
 with zipfile.ZipFile(out/'runtime-v1.zip','w') as z:
-    for f in ('app.py','fetch.py','results.py'):add(z,Path(f),f)
+    for f in ('app.py','fetch.py','results.py','revision.py'):add(z,Path(f),f)
     for p in sorted(runtime.rglob('*')):
         rel=p.relative_to(runtime)
         if p.is_file() and rel.parts[0]!='bin' and '__pycache__' not in rel.parts and not rel.parts[0].startswith('.'):add(z,p,rel)
